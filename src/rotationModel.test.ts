@@ -51,6 +51,27 @@ describe('FS25 crop rotation model', () => {
     expect(results.every((result) => result.sequence.filter((crop) => crop === 'MAIZE').length <= 1)).toBe(true)
   })
 
+  it.each([
+    ['exhaustive', ['WHEAT', 'BARLEY', 'CLOVER', 'MAIZE', 'POTATO'], 5],
+    ['beam', ['WHEAT', 'BARLEY', 'OAT', 'SOYBEAN', 'CLOVER', 'MAIZE', 'CANOLA', 'POTATO'], 8],
+  ] as [string, string[], number][])('enforces per-crop minimum appearances (%s search)', (_, ids, length) => {
+    const limits = Object.fromEntries(ids.map(id => [id, 3]))
+    const minimums = { POTATO: 2, BARLEY: 1 }
+    const count = (sequence: string[], id: string) => sequence.filter(crop => crop === id).length
+    const meets = (sequence: string[]) => count(sequence, 'POTATO') >= 2 && count(sequence, 'BARLEY') >= 1
+    // Without minimums the best rotation violates them, so the constraint is really exercised.
+    expect(meets(optimizeRotations(ids, length, {}, limits)[0].sequence)).toBe(false)
+    const results = optimizeRotations(ids, length, {}, limits, 10, {}, minimums)
+    expect(results).toHaveLength(10)
+    expect(results.every(result => meets(result.sequence))).toBe(true)
+  })
+
+  it('rejects minimums that exceed the length or the maximum', () => {
+    const ids = ['WHEAT', 'BARLEY', 'MAIZE']
+    expect(optimizeRotations(ids, 2, {}, {}, 10, {}, { WHEAT: 1, BARLEY: 1, MAIZE: 1 })).toEqual([])
+    expect(optimizeRotations(ids, 3, {}, {}, 10, {}, { WHEAT: 2 })).toEqual([])
+  })
+
   it('rejects rotations longer than configured capacity', () => {
     expect(optimizeRotations(['WHEAT', 'BARLEY'], 3, {}, { WHEAT: 1, BARLEY: 1 })).toEqual([])
   })

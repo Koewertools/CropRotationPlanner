@@ -10,6 +10,7 @@ const categories: Record<Category, string> = {
 }
 const initialPolicies = () => Object.fromEntries(model.crops.map(crop => [crop.id, NO_CATCH]))
 const initialLimits = () => Object.fromEntries(model.crops.map(crop => [crop.id, 1]))
+const initialMinimums = () => Object.fromEntries(model.crops.map(crop => [crop.id, 0]))
 const percent = (value: number, signed = false) => `${signed && value > 0 ? '+' : ''}${Math.round(value * 100)} %`
 const STORAGE_KEY = 'fs25-crop-rotation-planner-v1'
 
@@ -21,6 +22,7 @@ interface SavedPlannerState {
   policies: Record<string, string>
   allowedAfter: Record<string, boolean>
   limits: Record<string, number>
+  minimums: Record<string, number>
 }
 
 function defaultPlannerState(): SavedPlannerState {
@@ -32,6 +34,7 @@ function defaultPlannerState(): SavedPlannerState {
     policies: initialPolicies(),
     allowedAfter: {},
     limits: initialLimits(),
+    minimums: initialMinimums(),
   }
 }
 
@@ -49,6 +52,8 @@ function loadPlannerState(): SavedPlannerState {
     const policies = Object.fromEntries(Object.entries(parsed.policies ?? {}).filter(([cropId, policy]) => validCropIds.has(cropId) && typeof policy === 'string' && validCatchIds.has(policy)))
     const allowedAfter = Object.fromEntries(Object.entries(parsed.allowedAfter ?? {}).filter(([cropId, value]) => validCropIds.has(cropId) && typeof value === 'boolean')) as Record<string, boolean>
     const limits = Object.fromEntries(Object.entries(parsed.limits ?? {}).filter(([cropId, value]) => validCropIds.has(cropId) && typeof value === 'number' && Number.isFinite(value)).map(([cropId, value]) => [cropId, Math.max(1, Math.min(14, Math.floor(value)))])) as Record<string, number>
+    const mergedLimits: Record<string, number> = { ...defaults.limits, ...limits }
+    const minimums = Object.fromEntries(Object.entries(parsed.minimums ?? {}).filter(([cropId, value]) => validCropIds.has(cropId) && typeof value === 'number' && Number.isFinite(value)).map(([cropId, value]) => [cropId, Math.max(0, Math.min(mergedLimits[cropId] ?? 1, Math.floor(value)))])) as Record<string, number>
     return {
       selected,
       length: typeof parsed.length === 'number' ? Math.max(2, Math.min(14, Math.floor(parsed.length))) : defaults.length,
@@ -56,7 +61,8 @@ function loadPlannerState(): SavedPlannerState {
       fallow: typeof parsed.fallow === 'boolean' ? parsed.fallow : defaults.fallow,
       policies: { ...defaults.policies, ...policies },
       allowedAfter,
-      limits: { ...defaults.limits, ...limits },
+      limits: mergedLimits,
+      minimums: { ...defaults.minimums, ...minimums },
     }
   } catch {
     return defaults
@@ -72,32 +78,34 @@ function App() {
   const [policies, setPolicies] = useState<Record<string, string>>(initialState.policies)
   const [allowedAfter, setAllowedAfter] = useState<Record<string, boolean>>(initialState.allowedAfter)
   const [limits, setLimits] = useState<Record<string, number>>(initialState.limits)
+  const [minimums, setMinimums] = useState<Record<string, number>>(initialState.minimums)
   const [search, setSearch] = useState('')
   const [onlySelected, setOnlySelected] = useState(false)
   const [mobileView, setMobileView] = useState<'planner' | 'results'>('planner')
   const query = useDeferredValue(search).trim().toLocaleLowerCase('de')
-  const [results, setResults] = useState<RotationResult[]>(() => optimizeRotations(initialState.fallow ? [...initialState.selected, FALLOW_ID] : initialState.selected, initialState.length, initialState.policies, { ...initialState.limits, [FALLOW_ID]: 1 }, initialState.resultLimit, initialState.allowedAfter))
+  const [results, setResults] = useState<RotationResult[]>(() => optimizeRotations(initialState.fallow ? [...initialState.selected, FALLOW_ID] : initialState.selected, initialState.length, initialState.policies, { ...initialState.limits, [FALLOW_ID]: 1 }, initialState.resultLimit, initialState.allowedAfter, initialState.minimums))
   const [expanded, setExpanded] = useState<string | null>(results[0]?.id ?? null)
   const [dirty, setDirty] = useState(false)
   const [pending, startTransition] = useTransition()
   const crops = model.crops.filter(crop => !crop.ignoreInPlanner)
   const visible = crops.filter(crop => crop.name.toLocaleLowerCase('de').includes(query) && (!onlySelected || selected.includes(crop.id)))
   const capacity = selected.reduce((sum, id) => sum + (limits[id] ?? 1), fallow ? 1 : 0)
+  const requiredSlots = selected.reduce((sum, id) => sum + (minimums[id] ?? 0), 0)
   const change = (action: () => void) => { action(); setDirty(true) }
   const switchMobileView = (view: 'planner' | 'results') => {
     setMobileView(view)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ selected, length, resultLimit, fallow, policies, allowedAfter, limits } satisfies SavedPlannerState))
-  }, [selected, length, resultLimit, fallow, policies, allowedAfter, limits])
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ selected, length, resultLimit, fallow, policies, allowedAfter, limits, minimums } satisfies SavedPlannerState))
+  }, [selected, length, resultLimit, fallow, policies, allowedAfter, limits, minimums])
   const generate = () => startTransition(() => {
-    const next = optimizeRotations(fallow ? [...selected, FALLOW_ID] : selected, length, policies, { ...limits, [FALLOW_ID]: 1 }, resultLimit, allowedAfter)
+    const next = optimizeRotations(fallow ? [...selected, FALLOW_ID] : selected, length, policies, { ...limits, [FALLOW_ID]: 1 }, resultLimit, allowedAfter, minimums)
     setResults(next); setExpanded(next[0]?.id ?? null); setDirty(false)
   })
   const reset = () => {
     setSelected(DEFAULT_CROPS); setLength(6); setResultLimit(10); setFallow(false); setPolicies(initialPolicies())
-    setAllowedAfter({}); setLimits(initialLimits()); setSearch(''); setOnlySelected(false)
+    setAllowedAfter({}); setLimits(initialLimits()); setMinimums(initialMinimums()); setSearch(''); setOnlySelected(false)
     startTransition(() => {
       const next = optimizeRotations(DEFAULT_CROPS, 6, initialPolicies(), initialLimits())
       setResults(next); setExpanded(next[0]?.id ?? null); setDirty(false)
@@ -124,7 +132,7 @@ function App() {
               <button type="button" className="text-button" onClick={() => change(() => setSelected([]))}>Keine</button>
             </div>
             <div className="rule-note"><Info size={16} /><p><strong>Zwischenfrucht:</strong> „Danach nicht möglich“ hat Vorrang vor dem Wunsch der Folgekultur – auch am Ende des Zyklus.</p></div>
-            <div className="column-head" aria-hidden="true"><span>Kultur / Anbaupause</span><span>Zwischenfrucht davor</span><span>Danach möglich</span><span>Max. Anbau</span></div>
+            <div className="column-head" aria-hidden="true"><span>Kultur / Anbaupause</span><span>Zwischenfrucht davor</span><span>Danach möglich</span><span>Min. Anbau</span><span>Max. Anbau</span></div>
             <div className="crop-groups">
               {Object.entries(categories).map(([category, label]) => {
                 const group = visible.filter(crop => crop.category === category)
@@ -139,7 +147,14 @@ function App() {
                         {model.catchCrops.map(catchCrop => <option key={catchCrop.id} value={catchCrop.id}>{catchCrop.name}</option>)}
                       </select></label>
                       <label className="cell after"><span className="mobile-label">Danach möglich</span><select disabled={!active} aria-label={`Zwischenfrucht nach ${crop.name}`} value={allowedAfter[crop.id] === false ? 'no' : 'yes'} onChange={event => change(() => setAllowedAfter(current => ({ ...current, [crop.id]: event.target.value === 'yes' })))}><option value="yes">Ja</option><option value="no">Nein</option></select></label>
-                      <label className="cell maximum"><span className="mobile-label">Max. Anbau</span><input type="number" min={1} max={14} disabled={!active} aria-label={`Maximaler Anbau von ${crop.name}`} value={limits[crop.id] ?? 1} onChange={event => change(() => setLimits(current => ({ ...current, [crop.id]: Math.max(1, Math.min(14, Math.floor(Number(event.target.value) || 1))) })))} /></label>
+                      <label className="cell minimum"><span className="mobile-label">Min. Anbau</span><input type="number" min={0} max={14} disabled={!active} aria-label={`Minimaler Anbau von ${crop.name}`} value={minimums[crop.id] ?? 0} onChange={event => {
+                        const value = Math.max(0, Math.min(14, Math.floor(Number(event.target.value) || 0)))
+                        change(() => { setMinimums(current => ({ ...current, [crop.id]: value })); setLimits(current => ({ ...current, [crop.id]: Math.max(value, current[crop.id] ?? 1) })) })
+                      }} /></label>
+                      <label className="cell maximum"><span className="mobile-label">Max. Anbau</span><input type="number" min={1} max={14} disabled={!active} aria-label={`Maximaler Anbau von ${crop.name}`} value={limits[crop.id] ?? 1} onChange={event => {
+                        const value = Math.max(1, Math.min(14, Math.floor(Number(event.target.value) || 1)))
+                        change(() => { setLimits(current => ({ ...current, [crop.id]: value })); setMinimums(current => ({ ...current, [crop.id]: Math.min(value, current[crop.id] ?? 0) })) })
+                      }} /></label>
                     </div>
                   })}
                 </div>
@@ -153,9 +168,10 @@ function App() {
               <input id="length" type="range" min={2} max={14} value={length} onChange={event => change(() => setLength(Number(event.target.value)))} /><div className="range-labels"><span>2 Ernten</span><span>14 Ernten</span></div>
               <label className="result-limit" htmlFor="result-limit"><span>Anzahl Vorschläge<small>Wie viele Fruchtfolgen angezeigt werden</small></span><input id="result-limit" type="number" min={1} max={500} value={resultLimit} onChange={event => change(() => setResultLimit(Math.max(1, Math.min(500, Math.floor(Number(event.target.value) || 1)))))} /></label>
               <label className="fallow"><input type="checkbox" checked={fallow} onChange={event => change(() => setFallow(event.target.checked))} /><span>Brache zulassen<small>Maximal einmal pro Fruchtfolge</small></span></label>
-              <dl className="summary"><div><dt>Ausgewählte Kulturen</dt><dd>{selected.length}</dd></div><div><dt>Verfügbare Anbauplätze</dt><dd>{capacity} / {length}</dd></div><div><dt>Auswertung</dt><dd>Wiederholter Zyklus</dd></div></dl>
-              <button type="button" className="primary-button" disabled={capacity < length || !selected.length || pending} onClick={generate}>{pending ? 'Wird berechnet …' : 'Fruchtfolgen berechnen'}<ArrowRight size={17} /></button>
+              <dl className="summary"><div><dt>Ausgewählte Kulturen</dt><dd>{selected.length}</dd></div><div><dt>Verfügbare Anbauplätze</dt><dd>{capacity} / {length}</dd></div><div><dt>Davon fest (Min. Anbau)</dt><dd>{requiredSlots} / {length}</dd></div><div><dt>Auswertung</dt><dd>Wiederholter Zyklus</dd></div></dl>
+              <button type="button" className="primary-button" disabled={capacity < length || requiredSlots > length || !selected.length || pending} onClick={generate}>{pending ? 'Wird berechnet …' : 'Fruchtfolgen berechnen'}<ArrowRight size={17} /></button>
               {capacity < length && <p className="validation" role="status">Für {length} Ernten fehlen {length - capacity} Anbauplätze. Weitere Kulturen auswählen oder „Max. Anbau“ erhöhen.</p>}
+              {requiredSlots > length && <p className="validation" role="status">Die Summe von „Min. Anbau“ ({requiredSlots}) übersteigt die Länge von {length} Ernten. „Min. Anbau“ verringern oder die Fruchtfolge verlängern.</p>}
               <p className="settings-note">Vorschläge werden nach dem durchschnittlichen Ertragsfaktor sortiert.</p>
             </section>
             <div className="help-note"><h3>So werden die Regeln angewendet</h3><p>Der Wunsch „davor“ gehört zur aktuellen Kultur. Ob die Zwischenfrucht möglich ist, entscheidet die unmittelbar vorherige Kultur mit „danach“.</p><p>Bei „Nein“ entfällt die Zwischenfrucht samt Ertragseffekt. Dein gespeicherter Wunsch bleibt erhalten.</p></div>

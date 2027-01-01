@@ -316,6 +316,7 @@ export function optimizeRotations(
   occurrenceLimits: Record<string, number> = {},
   limit = 10,
   catchAllowedAfter: Record<string, boolean> = {},
+  occurrenceMinimums: Record<string, number> = {},
 ): RotationResult[] {
   const candidates = cropIds.filter((cropId) => getOccurrenceLimit(cropId, occurrenceLimits) > 0)
   const capacity = candidates.reduce(
@@ -323,8 +324,10 @@ export function optimizeRotations(
     0,
   )
   if (!candidates.length || length < 1 || capacity < length) return []
+  if (cropIds.some((cropId) => getOccurrenceMinimum(cropId, occurrenceMinimums) > getOccurrenceLimit(cropId, occurrenceLimits))) return []
+  if (!canReachMinimums([], candidates, length, occurrenceMinimums)) return []
   if (candidates.length ** length <= 500_000) {
-    return optimizeExhaustively(candidates, length, catchPolicies, occurrenceLimits, limit, catchAllowedAfter)
+    return optimizeExhaustively(candidates, length, catchPolicies, occurrenceLimits, limit, catchAllowedAfter, occurrenceMinimums)
   }
   const beamWidth = Math.max(2500, Math.min(9000, 450 * candidates.length))
   let beam: Candidate[] = candidates.map((cropId) => ({ sequence: [cropId], heuristic: 0 }))
@@ -336,6 +339,7 @@ export function optimizeRotations(
         const appearances = candidate.sequence.filter((id) => id === cropId).length
         if (appearances >= getOccurrenceLimit(cropId, occurrenceLimits)) continue
         const sequence = [...candidate.sequence, cropId]
+        if (!canReachMinimums(sequence, candidates, length, occurrenceMinimums)) continue
         let heuristic = candidate.heuristic
         if (sequence.length >= 3) {
           const history: [string, string] = [
@@ -369,6 +373,7 @@ function optimizeExhaustively(
   occurrenceLimits: Record<string, number>,
   limit: number,
   catchAllowedAfter: Record<string, boolean>,
+  occurrenceMinimums: Record<string, number>,
 ): RotationResult[] {
   const best = new Map<string, RotationResult>()
   const sequence: string[] = []
@@ -393,7 +398,7 @@ function optimizeExhaustively(
       const appearances = sequence.filter((id) => id === cropId).length
       if (appearances >= getOccurrenceLimit(cropId, occurrenceLimits)) continue
       sequence.push(cropId)
-      visit()
+      if (canReachMinimums(sequence, cropIds, length, occurrenceMinimums)) visit()
       sequence.pop()
     }
   }
@@ -402,6 +407,25 @@ function optimizeExhaustively(
   return [...best.values()]
     .sort((a, b) => b.average - a.average || b.minimum - a.minimum || a.id.localeCompare(b.id))
     .slice(0, limit)
+}
+
+function getOccurrenceMinimum(cropId: string, occurrenceMinimums: Record<string, number>): number {
+  return Math.max(0, Math.floor(occurrenceMinimums[cropId] ?? 0))
+}
+
+/** Whether the free slots still suffice for every outstanding minimum appearance. */
+function canReachMinimums(
+  sequence: string[],
+  cropIds: string[],
+  length: number,
+  occurrenceMinimums: Record<string, number>,
+): boolean {
+  let missing = 0
+  for (const cropId of cropIds) {
+    const minimum = getOccurrenceMinimum(cropId, occurrenceMinimums)
+    if (minimum > 0) missing += Math.max(0, minimum - sequence.filter((id) => id === cropId).length)
+  }
+  return missing <= length - sequence.length
 }
 
 function getOccurrenceLimit(cropId: string, occurrenceLimits: Record<string, number>): number {
